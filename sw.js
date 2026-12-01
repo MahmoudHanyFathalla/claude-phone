@@ -35,15 +35,33 @@ self.addEventListener("push", e => {
   e.waitUntil(onPush(d));
 });
 
+// Small log of the last message received, shown at the bottom of the app (to find problems).
+async function logLast(what) {
+  try { await (await caches.open(STORE)).put("/last-push", new Response(JSON.stringify({ at: Date.now(), what }))); } catch {}
+}
+
 async function onPush(d) {
-  if (d.type === "close") {
-    await removeOpen(d.id);
-    for (const n of await self.registration.getNotifications({ tag: d.id })) n.close();
-  } else if (d.type === "ask") {
-    const isOpen = (await readOpen()).some(q => q.id === d.id);
-    if (d.remind && !isOpen) return refreshPages(); // already answered here
-    if (!d.remind) await addOpen(d);
-    if (!(await appOnScreen())) await show(d); // app open -> it shows the question itself
+  try {
+    if (d.type === "close") {
+      await removeOpen(d.id);
+      for (const n of await self.registration.getNotifications({ tag: d.id })) n.close();
+      await logLast("close");
+    } else if (d.type === "ask") {
+      const isOpen = (await readOpen()).some(q => q.id === d.id);
+      if (d.remind && !isOpen) { await logLast("reminder skipped (already answered)"); return refreshPages(); }
+      if (!d.remind) await addOpen(d);
+      if (await appOnScreen()) {
+        await logLast("question: shown in the app (app on screen)");
+      } else {
+        await show(d);
+        await logLast("question: notification shown");
+      }
+    } else {
+      await logLast("unknown message");
+    }
+  } catch (e) {
+    await logLast("error: " + (e && e.message || e));
+    await show({ ...d, title: d.title || "Claude", body: d.body || "New message" }).catch(() => {});
   }
   await refreshPages();
 }
@@ -108,6 +126,11 @@ async function refreshPages() {
 // The app asks: "I'm going off screen, put the open questions in the notification bar (quietly)."
 self.addEventListener("message", e => {
   if (e.data === "app-hidden") e.waitUntil(showOpenQuietly());
+  if (e.data === "selftest") e.waitUntil(new Promise(r => setTimeout(r, 4000)).then(() =>
+    self.registration.showNotification("Claude Phone test", {
+      body: "If you see this, this phone can show Claude's notifications.",
+      tag: "selftest", icon: "icon-192.png", badge: "badge.png", renotify: true,
+    })).then(() => logLast("self test: notification shown"), err => logLast("self test error: " + err.message)));
 });
 async function showOpenQuietly() {
   for (const q of await readOpen()) {

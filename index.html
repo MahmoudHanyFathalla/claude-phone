@@ -53,6 +53,7 @@
   .empty { font-size:16px; padding:36px 8px; }
   .msg { text-align:center; font-size:14px; }
   .err { color:#ff8a8a; } .ok { color:#7ee2a8; }
+  .diag { margin-top:18px; color:var(--muted); font-size:12px; text-align:center; display:flex; flex-direction:column; gap:4px; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -76,6 +77,11 @@
   <section id="list" style="display:flex; flex-direction:column; gap:10px;"></section>
   <p id="empty" class="empty" hidden>No open questions right now 👌</p>
   <p id="unlinked" class="note" hidden>Not linked to a PC yet. Open the setup link that the PC shows you.</p>
+
+  <footer class="diag">
+    <div id="diag"></div>
+    <button id="selftest" class="tell">Test notification (this phone only)</button>
+  </footer>
 </main>
 
 <script>
@@ -204,6 +210,23 @@
     $("empty").hidden = open.length > 0 || !load() || !$("setup").hidden;
   }
   setInterval(() => { if (!document.hidden) render(); }, 30000); // keep "x min ago" fresh
+
+  // Bottom line: notification permission + the last message the phone received.
+  async function showDiag() {
+    let last = "none yet";
+    try {
+      const r = await (await caches.open(STORE)).match("/last-push");
+      if (r) { const l = await r.json(); last = `${new Date(l.at).toLocaleTimeString()} — ${l.what}`; }
+    } catch {}
+    $("diag").textContent = `Notifications: ${Notification.permission} · Last message: ${last}`;
+  }
+  setInterval(() => { if (!document.hidden) showDiag(); }, 3000);
+
+  // Shows a notification from this phone alone (no PC), 4 s later so you can leave the app.
+  $("selftest").onclick = () => {
+    flash("Leave the app now: a test notification comes in 4 seconds.");
+    reg.active?.postMessage("selftest"); // the background worker waits, so it works after you leave
+  };
 
   function card(d) {
     const [what, ...rest] = String(d.body || "").split("\n");
