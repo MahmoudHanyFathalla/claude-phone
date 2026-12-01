@@ -20,7 +20,7 @@ async function onPush(d) {
   } else if (d.type === "ask") {
     // A reminder only pops again if the question is still open (not answered on the phone yet).
     if (d.remind && !(await self.registration.getNotifications({ tag: d.id })).length) return refreshPages();
-    await show(d, d.remind ? "⏰ Still waiting for you" : "");
+    await show(d); // plain text only: Chrome's spam filter flags loud / repeated wording
   }
   await refreshPages();
 }
@@ -33,7 +33,7 @@ function show(d, extra = "") {
     requireInteraction: true,
     icon: "icon-192.png",
     badge: "badge.png",
-    actions: [{ action: "yes", title: "🟢 YES" }, { action: "no", title: "🔴 NO" }],
+    actions: [{ action: "yes", title: "Yes" }, { action: "no", title: "No" }],
     data: d,
   });
 }
@@ -54,7 +54,7 @@ async function answer(d, ans) {
     const r = await fetch(`${d.s}/${d.t}-reply`, { method: "POST", body: `${d.id} ${ans}` });
     if (!r.ok) throw new Error(r.status);
   } catch {
-    await show(d, "⚠️ Could not send, try again"); // put it back so the answer isn't lost
+    await show(d, "Could not send. Try again."); // put it back so the answer isn't lost
   }
   await refreshPages();
 }
