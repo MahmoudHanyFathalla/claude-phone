@@ -48,9 +48,14 @@ async function onPush(d) {
   await refreshPages();
 }
 
+// Is the app on screen right now? Chrome on Android can report a backgrounded app as
+// "visible", so the app writes a heartbeat every 2 s while it is really on screen
+// (timers stop when it leaves the screen). No fresh heartbeat -> not on screen.
+const BEAT = "/app-on-screen";
 async function appOnScreen() {
-  const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  return wins.some(w => w.visibilityState === "visible");
+  const r = await (await caches.open(STORE)).match(BEAT);
+  const t = r ? Number(await r.text()) : 0;
+  return Date.now() - t < 5000;
 }
 
 function show(d, extra = "", silent = false) {

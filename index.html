@@ -120,10 +120,20 @@
   // On screen: the app shows the questions, so clear them from the notification bar.
   // Going off screen: ask the worker to put the open ones back in the bar, quietly.
   async function onVisibility() {
-    if (document.hidden) { reg.active?.postMessage("app-hidden"); return; }
+    if (document.hidden) {
+      await beat(0); // off screen: notifications should pop again
+      reg.active?.postMessage("app-hidden");
+      return;
+    }
+    await beat(Date.now());
     await closeNotes();
     render();
   }
+  // Heartbeat: tells the background worker "the app is on screen, don't pop notifications".
+  // Timers stop when Android puts the app away, so the beat goes stale by itself.
+  const beat = async t => { try { await (await caches.open(STORE)).put("/app-on-screen", new Response(String(t))); } catch {} };
+  setInterval(() => { if (!document.hidden) beat(Date.now()); }, 2000);
+  window.addEventListener("pagehide", () => beat(0));
 
   async function refreshSetup() {
     const cfg = load();
