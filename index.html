@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#111418">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<title>Claude Phone</title>
+<!--
+  Claude Phone: shows Claude Code's open permission questions with big YES / NO
+  buttons and a box to tell Claude what to do instead.
+  This file holds no secrets. The phone gets its link details once, from the PC,
+  after "#" in the setup link (the part of a link a browser never sends to a server),
+  and keeps them only in this phone's browser storage.
+-->
+<style>
+  :root { --bg:#111418; --card:#1b2027; --line:#2c333d; --text:#eef1f4; --muted:#9aa4b1; --yes:#1f9d55; --no:#d64545; --say:#3b6fd8; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:17px/1.4 system-ui, sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:16px 16px 40px; display:flex; flex-direction:column; gap:16px; }
+  header { display:flex; align-items:center; gap:10px; }
+  header img { width:32px; height:32px; border-radius:8px; }
+  h1 { font-size:20px; margin:0; }
+  .card { background:var(--card); border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .count { margin-left:auto; background:var(--no); color:#fff; border-radius:999px; padding:4px 12px; font-weight:700; }
+  .from { color:var(--muted); font-size:14px; font-weight:600; display:flex; justify-content:space-between; gap:8px; }
+  .row { display:flex; gap:10px; }
+  .row button { flex:1; }
+  .what { font-size:20px; font-weight:700; word-break:break-word; }
+  .code { color:var(--muted); font:14px/1.4 ui-monospace, monospace; white-space:pre-wrap; word-break:break-word; }
+  button { border:0; border-radius:16px; color:#fff; font-size:24px; font-weight:700; padding:26px 12px; width:100%; cursor:pointer; }
+  button:active { filter:brightness(.85); }
+  button:disabled { opacity:.5; }
+  .yes { background:var(--yes); } .no { background:var(--no); }
+  .say { background:var(--say); font-size:19px; padding:18px 12px; }
+  textarea { width:100%; min-height:96px; border-radius:14px; border:1px solid var(--line); background:var(--bg); color:var(--text); font:17px/1.4 system-ui, sans-serif; padding:12px; }
+  .toggle { font-size:18px; padding:14px 12px; background:var(--card); border:2px solid var(--yes); color:var(--text); }
+  .toggle.off { border-color:var(--no); }
+  .note { color:var(--muted); text-align:center; }
+  .empty { text-align:center; font-size:20px; padding:48px 8px; color:var(--muted); }
+  .err { color:#ff8a8a; text-align:center; }
+  .ok { color:#7ee2a8; text-align:center; font-size:19px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header><img src="icon-192.png" alt=""><h1>Claude Phone</h1><span id="count" class="count" hidden></span></header>
+
+  <section id="setup" class="card" hidden>
+    <div class="what">One-time setup</div>
+    <div>Allow notifications so Claude's questions reach this phone.</div>
+    <button class="say" id="enable">🔔 Turn on notifications</button>
+  </section>
+
+  <button id="mute" class="toggle" hidden></button>
+
+  <p id="ok" class="ok" hidden></p>
+  <p id="err" class="err" hidden></p>
+  <section id="list" style="display:flex; flex-direction:column; gap:16px;"></section>
+  <p id="empty" class="empty" hidden>No open questions right now 👌</p>
+  <p id="unlinked" class="note" hidden>Not linked to a PC yet. Open the setup link that the PC sends you.</p>
+</main>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const say = (id, text) => { $(id).textContent = text; $(id).hidden = !text; };
+  const KEY = "claude-phone";
+  const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch { return null; } };
+  const save = v => { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch {} };
+  const b64uToBytes = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+  let reg;
+
+  async function init() {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      return say("err", "This browser can't get notifications. Open this page in Chrome.");
+    }
+    reg = await navigator.serviceWorker.register("sw.js");
+    await navigator.serviceWorker.ready;
+
+    // Setup link from the PC: #s=<server>&t=<topic>&k=<public key>. Keep it on this phone, then hide it.
+    const h = new URLSearchParams(location.hash.slice(1));
+    if (h.get("t") && h.get("k")) {
+      save({ s: h.get("s") || "https://ntfy.sh", t: h.get("t"), k: h.get("k") });
+      history.replaceState(null, "", location.pathname);
+    }
+    await refreshSetup();
+    navigator.serviceWorker.addEventListener("message", render);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) render(); });
+    render();
+  }
+
+  async function refreshSetup() {
+    const cfg = load();
+    const sub = await reg.pushManager.getSubscription();
+    const ready = cfg && sub && Notification.permission === "granted";
+    $("setup").hidden = !cfg || ready;
+    $("unlinked").hidden = !!cfg;
+    $("mute").hidden = !ready;
+    showMute();
+  }
+
+  // ON / OFF switch: tells the PC to send (or stop sending) questions to this phone.
+  function showMute() {
+    const off = !!(load() || {}).muted;
+    $("mute").textContent = off ? "🔕 Notifications OFF — tap to turn on" : "🔔 Notifications ON — tap to turn off";
+    $("mute").classList.toggle("off", off);
+  }
+  $("mute").onclick = async () => {
+    const cfg = load();
+    const sub = await reg.pushManager.getSubscription();
+    const muted = !cfg.muted;
+    $("mute").disabled = true; say("err", "");
+    try {
+      const r = await fetch(`${cfg.s}/${cfg.t}-ctl`, { method: "POST", body: JSON.stringify({ endpoint: sub.endpoint, muted }) });
+      if (!r.ok) throw new Error();
+      save({ ...cfg, muted });
+      if (muted) (await reg.getNotifications()).forEach(n => n.close()); // clear what is showing now
+      say("ok", muted ? "🔕 Off. Questions stay on the PC." : "🔔 On. Questions will come here.");
+      setTimeout(() => say("ok", ""), 3000);
+      showMute(); render();
+    } catch { say("err", "Could not reach the PC link. Try again."); }
+    $("mute").disabled = false;
+  };
+
+  $("enable").onclick = async () => {
+    const cfg = load();
+    $("enable").disabled = true; say("err", "");
+    try {
+      if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are blocked. Allow them for this site in Chrome settings.");
+      const old = await reg.pushManager.getSubscription();
+      if (old) await old.unsubscribe();
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(cfg.k) });
+      // Hand this phone's address to the PC (it is waiting for it on the link topic).
+      const r = await fetch(`${cfg.s}/${cfg.t}-sub`, { method: "POST", body: JSON.stringify(sub) });
+      if (!r.ok) throw new Error("Could not reach the PC link. Check the internet and try again.");
+      save({ ...cfg, muted: false }); // a new link starts ON
+      say("ok", "✓ Done. Claude's questions will now come to this phone.");
+      await refreshSetup();
+    } catch (e) { say("err", e.message || "Something went wrong. Try again."); }
+    $("enable").disabled = false;
+  };
+
+  // Show only the questions that are open right now (= the notifications still showing).
+  async function render() {
+    if (!reg) return;
+    const open = (await reg.getNotifications()).filter(n => n.data && n.data.id)
+      .sort((a, b) => (a.data.at || 0) - (b.data.at || 0)); // oldest first
+    const list = $("list");
+    list.textContent = "";
+    open.forEach(n => list.append(card(n)));
+    $("count").textContent = `${open.length} open`;
+    $("count").hidden = open.length < 2;
+    $("empty").hidden = open.length > 0 || !load() || !$("setup").hidden;
+  }
+
+  function ago(t) {
+    if (!t) return "";
+    const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+    return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+  }
+  setInterval(() => { if (!document.hidden) render(); }, 30000); // keep "x min ago" fresh
+
+  function card(n) {
+    const d = n.data;
+    const [what, ...rest] = String(d.body || "").split("\n");
+    const el = document.createElement("div");
+    el.className = "card";
+    el.innerHTML = `
+      <div class="from"><span class="who"></span><span class="when"></span></div>
+      <div class="what"></div><div class="code"></div>
+      <div class="row"><button class="yes">🟢 YES</button><button class="no">🔴 NO</button></div>
+      <textarea dir="auto" placeholder="Or tell Claude what to do instead…"></textarea>
+      <button class="say">✉️ Send to Claude</button>`;
+    el.querySelector(".who").textContent = d.title || "Claude";
+    el.querySelector(".when").textContent = ago(d.at);
+    el.querySelector(".what").textContent = what;
+    el.querySelector(".code").textContent = rest.join("\n").replace(/^› /, "");
+    const box = el.querySelector("textarea");
+    const go = async (ans, text) => {
+      el.querySelectorAll("button").forEach(b => b.disabled = true);
+      try {
+        const r = await fetch(`${d.s}/${d.t}-reply`, { method: "POST", body: `${d.id} ${ans}${text ? " " + text : ""}` });
+        if (!r.ok) throw new Error();
+        n.close();
+        say("ok", ans === "yes" ? "🟢 Allowed" : ans === "no" ? "🔴 Denied" : "✉️ Sent to Claude");
+        setTimeout(() => say("ok", ""), 3000);
+        render();
+      } catch {
+        say("err", "Could not send. Check the internet and try again.");
+        el.querySelectorAll("button").forEach(b => b.disabled = false);
+      }
+    };
+    el.querySelector(".yes").onclick = () => go("yes");
+    el.querySelector(".no").onclick = () => go("no");
+    el.querySelector(".say").onclick = () => {
+      const t = box.value.trim();
+      if (!t) { say("err", "Write something first."); return; }
+      go("say", t);
+    };
+    return el;
+  }
+
+  init().catch(e => say("err", e.message || "Could not start."));
+</script>
+</body>
+</html>
