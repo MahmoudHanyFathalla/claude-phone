@@ -1,9 +1,30 @@
 // Claude Phone service worker: runs in the background on the phone.
-// - "ask" push   -> show a notification with YES / NO buttons.
-// - "close" push -> remove that notification (answered on the PC, or time up).
-// - YES / NO tap -> send the answer straight away, without opening the app.
-// - Tap on the box itself -> open the app (big buttons + "tell Claude" box).
+// - "ask" push   -> remember the question; show a notification only if the app isn't on screen.
+// - "close" push -> forget it and remove its notification (answered on the PC, or time up).
+// - YES / NO tap on a notification -> send the answer straight away, without opening the app.
+// - Tap on the notification itself -> open the app.
 // No secrets here: each push carries what it needs, encrypted for this phone only.
+
+const STORE = "claude-phone";
+const OPEN = "/open-questions";
+const MAX_AGE = 11 * 60 * 1000; // the PC stops waiting after 10 minutes
+
+async function readOpen() {
+  const r = await (await caches.open(STORE)).match(OPEN);
+  const list = r ? await r.json() : [];
+  return list.filter(q => Date.now() - (q.at || 0) < MAX_AGE);
+}
+async function writeOpen(list) {
+  await (await caches.open(STORE)).put(OPEN, new Response(JSON.stringify(list)));
+}
+async function addOpen(d) {
+  const list = (await readOpen()).filter(q => q.id !== d.id);
+  list.push(d);
+  await writeOpen(list);
+}
+async function removeOpen(id) {
+  await writeOpen((await readOpen()).filter(q => q.id !== id));
+}
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
@@ -16,20 +37,28 @@ self.addEventListener("push", e => {
 
 async function onPush(d) {
   if (d.type === "close") {
+    await removeOpen(d.id);
     for (const n of await self.registration.getNotifications({ tag: d.id })) n.close();
   } else if (d.type === "ask") {
-    // A reminder only pops again if the question is still open (not answered on the phone yet).
-    if (d.remind && !(await self.registration.getNotifications({ tag: d.id })).length) return refreshPages();
-    await show(d); // plain text only: Chrome's spam filter flags loud / repeated wording
+    const isOpen = (await readOpen()).some(q => q.id === d.id);
+    if (d.remind && !isOpen) return refreshPages(); // already answered here
+    if (!d.remind) await addOpen(d);
+    if (!(await appOnScreen())) await show(d); // app open -> it shows the question itself
   }
   await refreshPages();
 }
 
-function show(d, extra = "") {
+async function appOnScreen() {
+  const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  return wins.some(w => w.visibilityState === "visible");
+}
+
+function show(d, extra = "", silent = false) {
   return self.registration.showNotification(d.title || "Claude", {
     body: (extra ? extra + "\n" : "") + (d.body || ""),
     tag: d.id,
-    renotify: true,
+    renotify: !silent,
+    silent,
     requireInteraction: true,
     icon: "icon-192.png",
     badge: "badge.png",
@@ -45,6 +74,7 @@ self.addEventListener("notificationclick", e => {
     n.close();
     e.waitUntil(answer(d, e.action));
   } else {
+    n.close(); // the app shows it now
     e.waitUntil(openApp());
   }
 });
@@ -53,6 +83,7 @@ async function answer(d, ans) {
   try {
     const r = await fetch(`${d.s}/${d.t}-reply`, { method: "POST", body: `${d.id} ${ans}` });
     if (!r.ok) throw new Error(r.status);
+    await removeOpen(d.id);
   } catch {
     await show(d, "Could not send. Try again."); // put it back so the answer isn't lost
   }
@@ -67,4 +98,14 @@ async function openApp() {
 
 async function refreshPages() {
   for (const c of await self.clients.matchAll({ type: "window", includeUncontrolled: true })) c.postMessage("refresh");
+}
+
+// The app asks: "I'm going off screen, put the open questions in the notification bar (quietly)."
+self.addEventListener("message", e => {
+  if (e.data === "app-hidden") e.waitUntil(showOpenQuietly());
+});
+async function showOpenQuietly() {
+  for (const q of await readOpen()) {
+    if (!(await self.registration.getNotifications({ tag: q.id })).length) await show(q, "", true);
+  }
 }
